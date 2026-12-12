@@ -1,5 +1,6 @@
 {
-  "RAINYUN_API_KEY": "",
+  "RAINYUN_USERNAME": "",
+  "RAINYUN_PASSWORD": "",
   "HMC_EMAIL": "",
   "HMC_PASSWORD": "",
   "BARK_URL": "",

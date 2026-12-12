@@ -21,12 +21,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install browser (for Rainyun Cap verification)
+        run: sudo apt-get update && sudo apt-get install -y chromium chromium-driver xvfb
+
       - name: Install dependencies
         run: pip install -r requirements.txt
 
       - name: Run check-in
         env:
-          RAINYUN_API_KEY: ${{ secrets.RAINYUN_API_KEY }}
+          RAINYUN_USERNAME: ${{ secrets.RAINYUN_USERNAME }}
+          RAINYUN_PASSWORD: ${{ secrets.RAINYUN_PASSWORD }}
           HMC_EMAIL: ${{ secrets.HMC_EMAIL }}
           HMC_PASSWORD: ${{ secrets.HMC_PASSWORD }}
           BARK_URL: ${{ secrets.BARK_URL }}
@@ -34,4 +38,4 @@ jobs:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python checkin.py
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python checkin.py

@@ -3,13 +3,14 @@
 """
 雨云 + 海绵科创 双平台自动签到
 ================================
-- 雨云(Rainyun)  : 自动完成腾讯 TCaptcha 点选验证码(模板匹配, 无需打码服务)后签到
+- 雨云(Rainyun)  : Selenium 有头浏览器模拟真人, 自动过 Cap(PoW) 验证码后签到
 - 海绵科创(YunMC) : 邮箱密码登录后调用积分商城签到接口
 - 结果推送        : 支持 Bark / Server酱 / PushPlus / Telegram, 配了哪个发哪个
 
 凭据配置(二选一, 环境变量优先):
   1. 环境变量:
-       RAINYUN_API_KEY   雨云 API Key, 多账号用英文逗号分隔
+       RAINYUN_USERNAME  雨云登录邮箱, 多账号用 | 分隔
+       RAINYUN_PASSWORD  雨云密码, 与邮箱一一对应, 用 | 分隔
        HMC_EMAIL         海绵科创邮箱, 多账号用英文逗号分隔
        HMC_PASSWORD      海绵科创密码, 与邮箱一一对应, 逗号分隔
      推送(全部可选, 配了哪个渠道就发哪个):
@@ -27,15 +28,18 @@
 
 退出码: 0 = 全部成功/跳过, 1 = 存在失败(便于 CI 标红)
 
-验证码识别模块来自 RainyunCheckIn(https://github.com/FalseHappiness/RainyunCheckIn), MIT License。
+雨云签到器来自 Rainyun-Qiandao v3.5(https://github.com/LeapYa/Rainyun-Qiandao), 请保留出处致谢。
+由于雨云于 2026-11-27 起改用 Cap(PoW) 验证码且检测自动化浏览器, 纯 API 方案已失效,
+故雨云签到改由有头浏览器(需 Xvfb/桌面环境)执行, Actions 中已配置 xvfb-run。
 """
 
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
-import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -52,7 +56,7 @@ SKIP = "跳过"      # 今日已签到
 FAIL = "失败"
 
 ALL_CONFIG_KEYS = [
-    "RAINYUN_API_KEY", "HMC_EMAIL", "HMC_PASSWORD",
+    "RAINYUN_USERNAME", "RAINYUN_PASSWORD", "HMC_EMAIL", "HMC_PASSWORD",
     "BARK_URL", "SERVERCHAN_KEY", "PUSHPLUS_TOKEN",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
 ]
@@ -86,51 +90,64 @@ def load_config() -> dict:
     return cfg
 
 
-# ---------------------------------------------------------------- 雨云(含验证码自动识别)
+# ---------------------------------------------------------------- 雨云(Selenium 签到器)
 
-def rainyun_sign(api_key: str) -> SignResult:
-    """雨云每日签到: 自动过 TCaptcha 点选验证码 -> 提交积分任务。"""
-    account = api_key[:6] + "****" if len(api_key) > 6 else "****"
-    result = SignResult(platform="雨云", account=account)
+SIGNER_DIR = Path(__file__).parent / "rainyun_signer"
+
+
+def rainyun_sign(username: str, password: str) -> SignResult:
+    """调用 Selenium 签到器完成雨云签到(有头浏览器, 需 DISPLAY/Xvfb)。"""
+    result = SignResult(platform="雨云", account=username)
+
+    if not (SIGNER_DIR / "rainyun.py").exists():
+        result.message = "缺少 rainyun_signer/rainyun.py, 请检查文件完整性"
+        return result
+
+    # 仅传递必要环境变量: 避免把推送 token 传给子进程造成重复推送
+    child_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "DISPLAY": os.environ.get("DISPLAY", ""),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "PYTHONIOENCODING": "utf-8",
+        "TZ": "Asia/Shanghai",
+        "RAINYUN_USERNAME": username,
+        "RAINYUN_PASSWORD": password,
+        "RUN_MODE": "once",
+        "LINUX_MODE": "true",
+        "CLEAN_BROWSER": "true",
+        "MAX_DELAY": "1",
+        "TIMEOUT": "30000",
+    }
 
     try:
-        # 延迟加载验证码模块(依赖 opencv/mini-racer, 不签雨云时无需加载)
-        from src.main import MainLogic
+        proc = subprocess.run(
+            [sys.executable, "rainyun.py"],
+            cwd=str(SIGNER_DIR),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        output = (proc.stderr or "") + "\n" + (proc.stdout or "")
 
-        # 凭据写入临时配置文件(Cookie 会回写该文件, 不污染工作目录)
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False, encoding="utf-8"
-        ) as f:
-            json.dump({"auth": {"x-api-key": api_key, "name": account}}, f)
-            config_path = f.name
-
-        logic = MainLogic(config_path=config_path)
-        raw = logic.auto_check_in(match_method="template")
-
-        # 解析结果: 已签到 -> {'error': '...今日已经签到。'}
-        #          签到响应 -> 雨云 API 原始 JSON {'code':..,'message':..}
-        #          过程失败 -> {'error': '...'}
-        if isinstance(raw, dict) and "data" in raw and isinstance(raw["data"], list):
-            raw = raw["data"][0] if raw["data"] else {"error": "无返回数据"}
-
-        if not isinstance(raw, dict):
-            result.message = str(raw)
-        elif raw.get("error"):
-            err = str(raw["error"])
-            if "已经签到" in err or "已签到" in err:
-                result.status = SKIP
-            result.message = err
+        # 解析签到器日志: "✅ 账号 1 签到成功" / "❌ 账号 1 签到失败: xxx"
+        failures = re.findall(r"❌\s*账号\s*\d+\s*签到失败:\s*(.+)", output)
+        if failures:
+            result.status = FAIL
+            result.message = failures[0].strip()[:150]
+        elif "签到成功" in output and "程序执行完成" in output:
+            result.status = OK
+            result.message = "签到成功"
+        elif "已签到" in output or "已经签到" in output or "今日已领取" in output:
+            result.status = SKIP
+            result.message = "今日已签到"
         else:
-            msg = str(raw.get("message") or raw.get("msg") or "")
-            code = raw.get("code")
-            if code in (0, 200) or "成功" in msg or "完成" in msg:
-                result.status = OK
-                result.message = msg or "签到成功"
-            else:
-                result.message = f"code={code} {msg}"[:200]
+            tail = [ln for ln in output.strip().splitlines() if ln.strip()]
+            result.message = (tail[-1] if tail else f"无输出(退出码 {proc.returncode})")[:200]
 
-    except ImportError as e:
-        result.message = f"验证码模块加载失败, 请安装依赖: pip install -r requirements.txt ({e})"
+    except subprocess.TimeoutExpired:
+        result.message = "签到超时(超过 15 分钟)"
     except Exception as e:
         result.message = f"{type(e).__name__}: {e}"[:200]
     return result
@@ -246,11 +263,16 @@ def notify(cfg: dict, title: str, content: str) -> None:
             ok = resp.ok
             try:
                 body = resp.json()
-                # Telegram/PushPlus 用 ok 字段判断业务成功
-                if isinstance(body, dict) and "ok" in body:
-                    ok = ok and bool(body["ok"])
-                if isinstance(body, dict) and body.get("code") not in (None, 200):
-                    ok = False
+                if isinstance(body, dict):
+                    # Server酱: 成功时 code=0 且 data.error=SUCCESS
+                    if name == "Server酱":
+                        ok = ok and body.get("code") == 0
+                    # PushPlus: 成功时 code=200
+                    elif name == "PushPlus":
+                        ok = ok and body.get("code") == 200
+                    # Telegram: 用 ok 字段
+                    elif "ok" in body:
+                        ok = ok and bool(body["ok"])
             except ValueError:
                 pass
             print(f"  推送[{name}]: {'成功' if ok else '失败 ' + resp.text[:100]}")
@@ -268,12 +290,13 @@ def run(cfg: dict, platforms: set[str], do_notify: bool) -> int:
     results: list[SignResult] = []
 
     if "rainyun" in platforms:
-        keys = split(cfg.get("RAINYUN_API_KEY", ""))
-        if not keys:
-            print("⏭️  [雨云] 未配置 RAINYUN_API_KEY, 跳过")
-        for key in keys:
-            print(f"🔐 [雨云] 正在签到(含验证码识别, 约需 10-30 秒)...")
-            results.append(rainyun_sign(key))
+        username = cfg.get("RAINYUN_USERNAME", "").strip()
+        password = cfg.get("RAINYUN_PASSWORD", "").strip()
+        if not username or not password:
+            print("⏭️  [雨云] 未配置 RAINYUN_USERNAME / RAINYUN_PASSWORD, 跳过")
+        else:
+            print("🔐 [雨云] 正在签到(浏览器模拟真人 + Cap 验证, 约需 3-5 分钟)...")
+            results.append(rainyun_sign(username, password))
 
     if "hmc" in platforms:
         emails = split(cfg.get("HMC_EMAIL", ""))

@@ -1,99 +1,65 @@
 # 雨云 + 海绵科创 自动签到
 
-每天自动完成两个平台的签到任务，并把结果推送到你手机：
+每天自动完成两个平台的签到任务，并把结果推送到手机：
 
 | 平台 | 网站 | 方式 | 需要的凭据 |
 |------|------|------|-----------|
-| 雨云 | rainyun.com | **自动过腾讯验证码**（图像模板匹配）→ 提交「每日签到」积分任务 | API Key |
+| 雨云 | rainyun.com | Selenium 有头浏览器模拟真人，自动过 Cap(PoW) 验证码 | 登录邮箱 + 密码 |
 | 海绵科创(海绵联机) | yunmc.vip | 邮箱密码登录 → 积分商城签到接口 | 邮箱 + 密码 |
 
-支持推送渠道（配了哪个发哪个）：**Bark / Server酱 / PushPlus / Telegram**
+推送渠道（配了哪个发哪个）：**Bark / Server酱 / PushPlus / Telegram**
 
 ## 快速开始
 
-### 1. 获取凭据
+### 1. 配置 Secrets（GitHub Actions）
 
-- **雨云 API Key**：登录雨云 → 总览/用户中心 → 账户设置 → API 密钥 → 复制
-- **海绵科创**：直接用官网的注册邮箱和密码
+仓库 Settings → Secrets and variables → Actions → New repository secret：
 
-### 2. 配置凭据（二选一）
+| Secret 名 | 说明 |
+|-----------|------|
+| `RAINYUN_USERNAME` | 雨云登录邮箱（多账号用 `\|` 分隔） |
+| `RAINYUN_PASSWORD` | 雨云密码（多账号用 `\|` 分隔，与邮箱一一对应） |
+| `HMC_EMAIL` | 海绵科创邮箱 |
+| `HMC_PASSWORD` | 海绵科创密码 |
+| `BARK_URL` / `SERVERCHAN_KEY` / `PUSHPLUS_TOKEN` / `TELEGRAM_BOT_TOKEN`+`TELEGRAM_CHAT_ID` | 推送渠道，任选 |
 
-**方式 A：环境变量**（GitHub Actions 用这种方式）
+每天北京时间 **08:10** 和 **20:10** 各触发一次（幂等，已签到自动跳过），可在 Actions → 每日签到 → Run workflow 手动触发。
 
-| 变量名 | 说明 |
-|--------|------|
-| `RAINYUN_API_KEY` | 雨云 API Key，多账号用英文逗号分隔 |
-| `HMC_EMAIL` | 海绵科创邮箱，多账号逗号分隔 |
-| `HMC_PASSWORD` | 海绵科创密码，与邮箱一一对应，逗号分隔 |
-| `BARK_URL` | (可选) Bark 完整推送地址，如 `https://api.day.app/xxxx` |
-| `SERVERCHAN_KEY` | (可选) Server酱 SendKey |
-| `PUSHPLUS_TOKEN` | (可选) PushPlus token |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | (可选) 两个都配才发 |
-
-**方式 B：配置文件**（本地运行方便）
-
-```bash
-cp config.example.json config.json
-# 编辑 config.json 填入凭据（多账号时逗号分隔）
-```
-
-> 优先级：环境变量 > config.json。`config.json` 含账号密码，注意不要提交到公开仓库。
-
-### 3. 运行
-
-**本地运行**（需要 Python 3.10+）：
+### 2. 本地运行
 
 ```bash
 pip install -r requirements.txt
-python checkin.py                     # 全部签到
-python checkin.py --platform rainyun  # 只签雨云
-python checkin.py --platform hmc     # 只签海绵科创
-python checkin.py --no-notify        # 本次不推送
+# Linux 下需安装浏览器: sudo apt-get install -y chromium chromium-driver xvfb
+xvfb-run -a -s "-screen 0 1280x1024x24" python checkin.py   # Linux
+python checkin.py                                            # Windows/Mac 有桌面环境
+python checkin.py --platform hmc                             # 只签海绵科创
+python checkin.py --no-notify                                # 本次不推送
 ```
 
-每天定时的话，加一条 cron（Linux）或任务计划程序（Windows），例如每天 8:10：
+凭据也可放 `config.json`（参考 `config.example.json`），环境变量优先。
 
-```bash
-10 8 * * * cd /path/to/checkin && python3 checkin.py >> checkin.log 2>&1
-```
+## 为什么雨云改用浏览器方案
 
-**GitHub Actions 托管（推荐，免维护）**：
+雨云在 2026-11-27 将签到验证码从腾讯 TCaptcha 换成开源 **Cap（PoW）验证码**，2026-12-01 又改为**点击触发**，且会检测自动化浏览器特征。纯 API 提交 ticket 已完全失效（报 `10004 验证码校验失败`）。
 
-1. 新建一个 GitHub 仓库，把本目录所有文件推上去（包括 `.github/workflows/checkin.yml`）
-2. 仓库 Settings → Secrets and variables → Actions → New repository secret，添加：
-   - `RAINYUN_API_KEY`（必填）
-   - `HMC_EMAIL`、`HMC_PASSWORD`（必填）
-   - 推送渠道任选：`BARK_URL` / `SERVERCHAN_KEY` / `PUSHPLUS_TOKEN` / `TELEGRAM_BOT_TOKEN`+`TELEGRAM_CHAT_ID`
-3. 打开 Actions 页面启用 workflow。之后每天北京时间 08:10 自动运行，也可在 Actions → 每日签到 → Run workflow 手动触发
+因此雨云签到改用 Selenium 有头浏览器 + 干净模式（不注入 stealth/指纹脚本，让页面自带 Cap 组件自行过验），自动点击验证按钮，失败自动重试。签到器来自 [LeapYa/Rainyun-Qiandao v3.5](https://github.com/LeapYa/Rainyun-Qiandao)，请保留出处致谢。
 
-## 签到结果说明
+GitHub Actions 属于海外 IP，雨云会拦截；签到器内置自动抓取国内免费代理绕过，直连可达时优先直连。单次签到通常 3~5 分钟。
 
-- ✅ 成功 — 签到完成
-- ⏭️ 跳过 — 今日已签到（不报错）
-- ❌ 失败 — 会输出具体原因（凭据错误、网络问题等）
+## 结果说明
 
-退出码：全部成功为 0，存在失败为 1（CI 里会标红提醒）。
-
-## 关于雨云验证码
-
-雨云在签到环节使用腾讯 TCaptcha 点选验证码。本项目内置**全自动识别**（OpenCV 模板匹配定位需点选的图块，附带 PoW 工作量证明和设备指纹模拟），无需人工、无需打码服务：
-
-- 单次识别约 2~20 秒，失败自动换图重试（默认 10 次）
-- 实测识别准确率高；若多次失败会输出具体错误便于排查
+- ✅ 成功 / ⏭️ 跳过（今日已签到）/ ❌ 失败（附原因）
+- 退出码：全部成功或跳过为 0，存在失败为 1（CI 标红提醒）
+- 推送失败不影响签到退出码
 
 ## 目录结构
 
 ```
 checkin/
-├── checkin.py                     # 主程序（签到 + 推送）
-├── requirements.txt               # 依赖
-├── config.example.json            # 配置模板
-├── src/                           # 验证码自动识别模块
-├── static/env.js                  # 验证码环境垫片
-├── .github/workflows/checkin.yml  # GitHub Actions 定时任务
+├── checkin.py                     # 主程序（调度签到 + 推送）
+├── rainyun_signer/                # 雨云 Selenium 签到器 (Rainyun-Qiandao v3.5)
+├── requirements.txt
+├── config.example.json
+├── .github/workflows/checkin.yml  # 定时任务（含 Chromium/Xvfb 安装）
 └── README.md
 ```
-
-## 致谢
-
-验证码识别模块基于 [FalseHappiness/RainyunCheckIn](https://github.com/FalseHappiness/RainyunCheckIn)（MIT License），在此致谢。

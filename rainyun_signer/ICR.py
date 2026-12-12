@@ -1,4 +1,14 @@
-import time
+# 腾讯验证码纯算法识别（ICR）
+# 移植自上游 SerendipityR-2022/Rainyun-Qiandao 的 ICR.py
+# 与上游差异：移除了 matplotlib 可视化调试函数（display_* / show_* 开关），
+# 识别逻辑与参数保持一致，方便日后对照上游同步。
+#
+# 原理：验证码图案为纯黑色且带随机旋转。
+#   1. inRange 提取接近黑色的区域（背景图与 sprite 图分别处理）
+#   2. 对 sprite 中每个黑色区域从 -45° 到 +45° 逐度旋转，穷举旋转不变性
+#   3. 用 matchTemplate(TM_CCOEFF_NORMED) 在背景黑色区域中滑窗匹配
+#   4. 按相似度贪心消解冲突，得到每个 sprite 对应的背景位置
+
 from pathlib import Path
 from typing import Union, BinaryIO, List, Tuple, Literal
 from math import sin, cos, radians, fabs
@@ -287,29 +297,6 @@ def extract_black_regions(
     return rectangles
 
 
-def display_black_regions(original_image, rectangles):
-    """在原始图像上显示提取的黑色区域矩形"""
-    # 创建原始图像的副本用于绘制
-    img_with_rectangles = original_image.copy()
-
-    # 绘制所有矩形
-    for i, (x, y, w, h) in enumerate(rectangles):
-        # 绘制矩形
-        cv2.rectangle(img_with_rectangles, (x, y), (x + w, y + h), (0, 255, 0), 2)
-        # 添加序号
-        cv2.putText(img_with_rectangles, str(i + 1), (x, y - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-
-    import matplotlib.pyplot as plt
-
-    # 显示结果
-    plt.figure(figsize=(10, 6))
-    plt.imshow(cv2.cvtColor(img_with_rectangles, cv2.COLOR_BGR2RGB))
-    plt.title('Detected Black Regions (Merged Rectangles)')
-    plt.axis('off')
-    plt.show()
-
-
 def opencv_rotate(image, angle, scale=1.0):
     """
     https://cloud.tencent.com/developer/article/1798209
@@ -390,75 +377,6 @@ def analyze_rotated_regions(sprite_mask, sprite_black_regions):
         rotation_data.append(region_data)
 
     return rotation_data
-
-
-def display_rotation_analysis(rotation_data, original_sprite):
-    """展示每个sprite区域的旋转分析结果"""
-    import matplotlib.pyplot as plt
-
-    for idx, region_data in enumerate(rotation_data):
-        plt.figure(figsize=(16, 8))
-
-        # 显示原始图像中的区域
-        x, y, w, h = region_data['original_region']
-        original_roi = original_sprite[y:y + h, x:x + w]
-
-        plt.subplot(2, 1, 1)
-        plt.imshow(cv2.cvtColor(original_roi, cv2.COLOR_BGR2RGB))
-        plt.title(f'Sprite Region {idx + 1} (Original)')
-        plt.axis('off')
-
-        # 显示所有旋转结果
-        plt.subplot(2, 1, 2)
-
-        # 计算最大宽度和高度，确定网格单元大小
-        max_width = max(rot['rect'][2] for rot in region_data['rotations'])
-        max_height = max(rot['rect'][3] for rot in region_data['rotations'])
-        cell_size = max(max_width, max_height) + 20  # 加上边距
-
-        # 创建网格参数
-        num_angles = len(region_data['rotations'])
-        cols = 10  # 每行显示10个角度
-        rows = (num_angles + cols - 1) // cols
-
-        # 创建网格图像
-        grid = np.zeros((rows * cell_size, cols * cell_size), dtype=np.uint8) + 200  # 灰色背景
-
-        for i, rot in enumerate(region_data['rotations']):
-            row = i // cols
-            col = i % cols
-
-            # 获取旋转后的图像和其矩形信息
-            rotated_img = rot['rotated_image']
-            x_r, y_r, w_r, h_r = rot['rect']
-            roi = rotated_img[y_r:y_r + h_r, x_r:x_r + w_r]
-
-            # 计算在网格中的位置(居中放置)
-            y_start = row * cell_size + (cell_size - h_r) // 2
-            x_start = col * cell_size + (cell_size - w_r) // 2
-
-            # 将图像放入网格
-            grid[y_start:y_start + h_r, x_start:x_start + w_r] = roi
-
-            # 添加角度标签(放在图像下方)
-            label_y = row * cell_size + cell_size - 5
-            label_x = col * cell_size + 5
-            cv2.putText(grid, f"{rot['angle']} deg", (label_x, label_y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, 0, 1)  # 黑色文字
-
-        plt.imshow(grid, cmap='gray', vmin=0, vmax=255)
-        plt.title(f'Rotation Analysis (-45° to 45°) - Preserved Aspect Ratio')
-        plt.axis('off')
-
-        plt.tight_layout()
-        plt.show()
-
-        # 打印旋转信息
-        print(f"\nRegion {idx + 1} Rotation Analysis:")
-        print("Angle | Width | Height | Aspect Ratio")
-        for rot in region_data['rotations']:
-            x_r, y_r, w_r, h_r = rot['rect']
-            print(f"{rot['angle']:5}° | {w_r:5} | {h_r:6} | {rot['aspect_ratio']:.12f}")
 
 
 def binary_similarity(img1, img2):
@@ -627,90 +545,7 @@ def match_sprite_to_background(bg_black_regions, preprocessed_bg, rotation_data,
     return final_matches
 
 
-def display_matches_on_background(original_bg, matches):
-    """
-    在原始背景图像上显示所有匹配结果
-
-    参数:
-        original_bg: 原始背景图像
-        matches: 匹配结果列表
-    """
-    # 创建背景图像的副本用于绘制
-    bg_with_matches = original_bg.copy()
-
-    # 为每个匹配绘制信息
-    for match in matches:
-        # 绘制背景区域矩形
-        bg_x, bg_y, bg_w, bg_h = match['bg_rect']
-        cv2.rectangle(bg_with_matches, (bg_x, bg_y),
-                      (bg_x + bg_w, bg_y + bg_h), (0, 255, 0), 2)
-
-        # 添加文本信息
-        text = f"Sprite {match['sprite_idx'] + 1} (Angle: {match['angle']} deg, Sim: {match['similarity']:.1f}%)"
-        cv2.putText(bg_with_matches, text, (bg_x, bg_y - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-
-    import matplotlib.pyplot as plt
-
-    # 显示结果
-    plt.figure(figsize=(12, 8))
-    plt.imshow(cv2.cvtColor(bg_with_matches, cv2.COLOR_BGR2RGB))
-    plt.title('Matched Sprite Regions on Background')
-    plt.axis('off')
-    plt.show()
-
-
-def display_match_comparisons(original_bg, original_sprite, matches):
-    """
-    显示每个sprite及其匹配的背景区域的详细比较
-
-    参数:
-        original_bg: 原始背景图像
-        original_sprite: 原始sprite图像
-        matches: 匹配结果列表
-    """
-    num_matches = len(matches)
-
-    # 如果没有匹配，直接返回
-    if num_matches == 0:
-        print("No matches found")
-        return
-
-    import matplotlib.pyplot as plt
-
-    # 创建一个大图，每个match一行，每行3列
-    fig, axes = plt.subplots(num_matches, 3, figsize=(12, 4 * num_matches))
-
-    # 如果只有一个匹配，axes的维度会不同，需要调整
-    if num_matches == 1:
-        axes = axes.reshape(1, -1)
-
-    for i, match in enumerate(matches):
-        # 显示sprite区域
-        sprite_x, sprite_y, sprite_w, sprite_h = match['sprite_rect']
-        sprite_roi = original_sprite[sprite_y:sprite_y + sprite_h, sprite_x:sprite_x + sprite_w]
-        axes[i, 0].imshow(cv2.cvtColor(sprite_roi, cv2.COLOR_BGR2RGB))
-        axes[i, 0].set_title(f'Sprite {match["sprite_idx"] + 1} (Original)')
-        axes[i, 0].axis('off')
-
-        # 显示旋转后的sprite
-        rotated_sprite = cv2.cvtColor(match['rotated_sprite'], cv2.COLOR_GRAY2BGR)
-        axes[i, 1].imshow(rotated_sprite)
-        axes[i, 1].set_title(f'Rotated {match["angle"]}°')
-        axes[i, 1].axis('off')
-
-        # 显示匹配的背景区域
-        bg_x, bg_y, bg_w, bg_h = match['bg_rect']
-        bg_roi = original_bg[bg_y:bg_y + bg_h, bg_x:bg_x + bg_w]
-        axes[i, 2].imshow(cv2.cvtColor(bg_roi, cv2.COLOR_BGR2RGB))
-        axes[i, 2].set_title(f'Matched BG Region\nSimilarity: {match["similarity"]:.1f}%')
-        axes[i, 2].axis('off')
-
-    plt.tight_layout()
-    plt.show()
-
-
-def preprocess_mask(img, scale_factor: int | float = 4, kernel_size=2, iterations=1):
+def preprocess_mask(img, scale_factor: Union[int, float] = 4, kernel_size=2, iterations=1):
     # 创建膨胀核
     kernel = np.ones((kernel_size, kernel_size), np.uint8)
 
@@ -734,7 +569,7 @@ def preprocess_mask(img, scale_factor: int | float = 4, kernel_size=2, iteration
     return img
 
 
-def main(bg_data, sprite_data, match_method='template', show_results=False, show_preprocessed=False):
+def main(bg_data, sprite_data, match_method='template'):
     # 加载原始背景图像
     original_bg = load_image(bg_data)
 
@@ -755,23 +590,6 @@ def main(bg_data, sprite_data, match_method='template', show_results=False, show
     bg_mask = preprocess_mask(bg_mask)
     sprite_mask = preprocess_mask(sprite_mask, 1)
 
-    # 如果需要显示预处理结果
-    if show_preprocessed:
-        import matplotlib.pyplot as plt
-
-        plt.figure(figsize=(12, 6))
-
-        plt.subplot(1, 2, 1)
-        plt.imshow(bg_mask, cmap='gray')
-        plt.title('Preprocessed Background')
-
-        plt.subplot(1, 2, 2)
-        plt.imshow(sprite_mask, cmap='gray')
-        plt.title('Preprocessed Sprite')
-
-        plt.tight_layout()
-        plt.show()
-
     # 提取背景图像中的黑色区域并合并重叠的（选取最大的10个）
     bg_black_regions = extract_black_regions(bg_mask, 50, merge_distance=5)[:10]
     # 提取Sprite图像中的黑色区域
@@ -780,19 +598,8 @@ def main(bg_data, sprite_data, match_method='template', show_results=False, show
     # 分析旋转后的sprite区域
     rotation_data = analyze_rotated_regions(sprite_mask, sprite_black_regions)
 
-    if show_preprocessed:
-        display_black_regions(original_bg, bg_black_regions)
-        display_black_regions(original_sprite, sprite_black_regions)
-
-        display_rotation_analysis(rotation_data, original_sprite)
-
     # 匹配sprite到背景区域
     matches = match_sprite_to_background(bg_black_regions, bg_mask, rotation_data, match_method)
-
-    # 显示匹配结果
-    if show_results:
-        display_matches_on_background(original_bg, matches)
-        display_match_comparisons(original_bg, original_sprite, matches)
 
     for match in matches:
         if 'sprite_rect' in match:
@@ -814,24 +621,5 @@ def convert_matches_to_positions(matches):
 def find_part_positions(bg_img, sprite_img, match_method='template'):
     """在图像中查找所有sprite部分的位置，返回中心点坐标列表"""
     return convert_matches_to_positions(
-        main(bg_img, sprite_img, match_method, False, False)
+        main(bg_img, sprite_img, match_method)
     )
-
-
-if __name__ == "__main__":
-    # 使用示例图片路径
-    bg = "tests/bg.jpg"
-    sprite = "tests/sprite.jpg"
-
-    # 检查文件是否存在
-    if not Path(bg).exists() or not Path(sprite).exists():
-        print("测试图片不存在，请确保tests/bg.jpg和tests/sprite.jpg存在")
-    else:
-        start_time = time.time()
-        result = main(bg, sprite, 'template', True, True)
-        # result = main(bg, sprite, 'template', False, False)
-        end_time = time.time()
-        execution_time = end_time - start_time
-        for info in result:
-            print(f"Sprite {info['sprite_idx']} -> {info['bg_rect']}")
-        print(f"识别耗时: {execution_time:.4f} 秒")
