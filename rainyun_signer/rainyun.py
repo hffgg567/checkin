@@ -2594,13 +2594,11 @@ def init_selenium(account_id: str, proxy: str = None):
         elif not os.environ.get("DISPLAY"):
             logger.warning("CLEAN_BROWSER 在 Linux 下需要 DISPLAY/Xvfb，Chrome 可能无法启动")
 
-        # 检测 ChromeDriver 路径
-        # 仅 Docker 使用固定路径 /usr/bin/chromedriver；Actions runner 预装的同名文件
-        # 版本与 setup-chrome 装的 Chrome 不一致，故仅 /.dockerenv 存在时才用
-        chromedriver_path = "/usr/bin/chromedriver"
-
-        if os.path.exists("/.dockerenv") and os.path.exists(chromedriver_path):
-            logger.info(f"使用 Docker 镜像的 ChromeDriver: {chromedriver_path}")
+        # 优先使用系统自带 ChromeDriver（版本与系统浏览器匹配, 且避免 Selenium Manager 联网超时）；
+        # 不存在时回退到 Selenium Manager 自动管理。
+        chromedriver_path = os.getenv("CHROMEDRIVER_PATH", "/usr/bin/chromedriver").strip()
+        if chromedriver_path and os.path.exists(chromedriver_path):
+            logger.info(f"使用系统 ChromeDriver: {chromedriver_path}")
             service = Service(chromedriver_path)
         else:
             logger.info("使用 Selenium Manager 自动管理 ChromeDriver")

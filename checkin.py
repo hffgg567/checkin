@@ -103,14 +103,10 @@ def rainyun_sign(username: str, password: str) -> SignResult:
         result.message = "缺少 rainyun_signer/rainyun.py, 请检查文件完整性"
         return result
 
-    # 仅传递必要环境变量: 避免把推送 token 传给子进程造成重复推送
-    child_env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-        "DISPLAY": os.environ.get("DISPLAY", ""),
-        "LANG": os.environ.get("LANG", "C.UTF-8"),
-        "PYTHONIOENCODING": "utf-8",
-        "TZ": "Asia/Shanghai",
+    # 继承完整环境(尤其 XAUTHORITY/DISPLAY, 否则 Chrome 连不上 Xvfb),
+    # 仅覆盖运行参数; 清除通知变量避免子进程重复推送
+    child_env = os.environ.copy()
+    child_env.update({
         "RAINYUN_USERNAME": username,
         "RAINYUN_PASSWORD": password,
         "RUN_MODE": "once",
@@ -118,7 +114,13 @@ def rainyun_sign(username: str, password: str) -> SignResult:
         "CLEAN_BROWSER": "true",
         "MAX_DELAY": "1",
         "TIMEOUT": "30000",
-    }
+        "TZ": "Asia/Shanghai",
+        "PYTHONIOENCODING": "utf-8",
+    })
+    for key in ("PUSHPLUS_TOKEN", "SERVERCHAN_SENDKEY", "WXPUSHER_APP_TOKEN",
+                "WXPUSHER_UIDS", "WXPUSHER_TOPIC_IDS", "DINGTALK_ACCESS_TOKEN",
+                "WECOM_BOT_KEY", "WEBHOOK_URL", "SMTP_HOST", "SMTP_PASS"):
+        child_env.pop(key, None)
 
     try:
         proc = subprocess.run(
@@ -145,6 +147,12 @@ def rainyun_sign(username: str, password: str) -> SignResult:
         else:
             tail = [ln for ln in output.strip().splitlines() if ln.strip()]
             result.message = (tail[-1] if tail else f"无输出(退出码 {proc.returncode})")[:200]
+
+        # 失败时打印签到器日志尾部, 便于排查
+        if result.status == FAIL:
+            print("  [雨云签到器日志 末尾 20 行]", file=sys.stderr)
+            for line in output.strip().splitlines()[-20:]:
+                print("  | " + line[:200], file=sys.stderr)
 
     except subprocess.TimeoutExpired:
         result.message = "签到超时(超过 15 分钟)"
